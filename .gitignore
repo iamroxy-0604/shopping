@@ -2,6 +2,9 @@ backend/.env
 backend/node_modules/
 backend/coverage/
 backend/data/content-media/
+backend/data/*.sqlite3
+backend/data/*.sqlite3-shm
+backend/data/*.sqlite3-wal
 backend/public/shopping-a2ui.bundle.js
 node_modules/
 .DS_Store

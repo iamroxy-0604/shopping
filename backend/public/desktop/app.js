@@ -116,7 +116,7 @@
         <button class="rail-button active" aria-label="购物首页">${icon('panels-top-left')}</button>
         <button class="rail-button" data-command="history" aria-label="最近对话">${icon('message-circle')}</button>
         <button class="rail-button" data-command="favorites" aria-label="收藏的商品">${icon('square-check')}</button>
-        <button class="rail-button rail-account" data-command="info" aria-label="关于购物智能体">${icon('user-round')}</button>
+        <button class="rail-button rail-account" data-command="account" aria-label="登录或注册">${icon('user-round')}</button>
       </aside>
       <aside class="chat-sidebar" aria-label="会话导航">
         <div class="sidebar-brand"><span class="brand-mark" aria-hidden="true"></span><div><strong>拾光</strong><small>你的 AI 购物小助手</small></div></div>
@@ -143,6 +143,7 @@
       </main>
     </div>`;
     root.querySelectorAll('.product-image').forEach(img=>img.addEventListener('error',()=>{const placeholder=document.createElement('div');placeholder.className='product-image product-image-empty';placeholder.textContent='暂无图片';placeholder.setAttribute('aria-label','暂无商品图片');img.replaceWith(placeholder);},{once:true}));
+    window.ShiguangAccountUI?.updateAccountButton();
     root.querySelectorAll('img:not(.product-image)').forEach(img=>img.addEventListener('error',()=>{img.style.visibility='hidden';},{once:true}));
     root.querySelectorAll('[data-command]').forEach(b=>b.onclick=()=>command(b.dataset.command));
     root.querySelectorAll('[data-session]').forEach(b=>b.onclick=()=>{if(state.busy)return;persist();state=structuredClone(sessions.find(s=>s.id===b.dataset.session));render();scroll();});
@@ -173,6 +174,7 @@
   }
   function command(name) {
     capture();
+    if(name==='account'){window.ShiguangAccountUI?.open();return;}
     if(name==='new'){if(state.busy)return;persist();state={id:uid(),messages:[],draft:'',busy:false,pending:false,error:'',revision:0,phase:'open',preferences:{},title:'我的购物会话'};render();}
     if(name==='history'){const d=modal('最近的购物会话',sessions.length?sessions.map(s=>`<button class="history-item" data-session="${escape(s.id)}">${escape(s.title)}<small>${s.messages.length} 条消息</small></button>`).join(''):'<p>完成第一轮对话后，会在这里保留会话。</p>');d.querySelectorAll('[data-session]').forEach(b=>b.onclick=()=>{if(state.busy)return;persist();state=structuredClone(sessions.find(s=>s.id===b.dataset.session));d.close();render();});}
     if(name==='favorites'){const d=modal('我的收藏',favorites.length?favorites.map(p=>`<button class="history-item" data-detail="${escape(p.id)}">${escape(p.title)}<small>${typeof p.price==='number'?'¥'+p.price:'价格待核实'} · ${escape(source(p))}</small></button>`).join(''):'<p>点击商品右上角的爱心，就能把喜欢的商品留在这里。</p>');d.querySelectorAll('[data-detail]').forEach(b=>b.onclick=()=>detail(b.dataset.detail));}
@@ -204,6 +206,7 @@
     if(!port)return Promise.reject(Error('尚未连接 Dingdang。'));
     const requestId=uid();return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{pending.delete(requestId);state.pending=true;reject(Error('等待宿主回复超时，请恢复核对后继续。'));},350000);pending.set(requestId,{resolve,reject,timer});port.postMessage(packet(type,{requestId,...extra}));});
   }
+  window.ShiguangAccountUI?.init();
   if(embedded){
     const hostOrigin=document.querySelector('meta[name="dingdang-host-origin"]')?.content;
     window.addEventListener('message', event=>{

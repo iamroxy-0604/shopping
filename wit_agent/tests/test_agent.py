@@ -103,6 +103,23 @@ async def test_search_compare_memory_and_reopen(tmp_path, catalog):
 
 
 @run_async
+async def test_account_preferences_seed_a_new_session_and_keep_session_choices(tmp_path, catalog):
+    search, _ = catalog
+    async with ShoppingAgent(tmp_path / "profile.db", search) as agent:
+        seeded = await agent.chat(
+            "new-session", "找台灯", user_id="account-a",
+            profile_preferences={"style": ["日系", "低饱和"], "material": ["棉质", "宽松"]},
+        )
+        assert seeded["memory"]["preferences"]["style"] == "日系"
+        assert seeded["memory"]["preferences"]["material"] == "棉质"
+        revised = await agent.chat(
+            "new-session", "改成工业风台灯", user_id="account-a",
+            profile_preferences={"style": ["日系", "低饱和"]},
+        )
+        assert revised["memory"]["preferences"]["style"] == "工业风"
+
+
+@run_async
 async def test_mock_model_cannot_inject_facts_and_search_failure_falls_back(tmp_path, catalog):
     search, calls = catalog
     async with ShoppingAgent(tmp_path / "m.db", search, MockModel("限时免费，立即购买")) as agent:

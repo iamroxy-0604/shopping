@@ -9,13 +9,17 @@ import { logEvent } from './logger.mjs';
 import { chatViaWit, isWitEnabled } from './wit-bridge.mjs';
 import { isStructuredChatRequest } from './chat-routing.mjs';
 import { discoverRelatedContent, mediaRoot } from './content/index.mjs';
-import { desktopChat } from './desktop-shopping.mjs';
+import { desktopChat, scopedId } from './desktop-shopping.mjs';
 import { DingdangSessions } from './dingdang-session.mjs';
 import { timingSafeEqual } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
+import { AccountStore } from './account-store.mjs';
+import { authContext, handleAccountRequest } from './account-routes.mjs';
 
 loadDotEnv();
 const port = Number(process.env.PORT || 3000);
 const dingdangSessions = new DingdangSessions();
+const accountStore = new AccountStore(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../data/accounts.sqlite3'));
 
 function loadDotEnv() {
   const envPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../.env');
@@ -27,18 +31,18 @@ function loadDotEnv() {
   }
 }
 
-function sendJson(res, status, data) {
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type' });
+function sendJson(res, status, data, headers = {}) {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'access-control-allow-headers': 'content-type', ...headers });
   res.end(JSON.stringify(data));
 }
 
-function sendSseHeaders(res) {
+function sendSseHeaders(res, headers = {}) {
   res.writeHead(200, {
     'content-type': 'text/event-stream; charset=utf-8',
     'cache-control': 'no-cache, no-transform',
     connection: 'keep-alive',
-    'access-control-allow-origin': '*',
-    'access-control-allow-headers': 'content-type'
+    'access-control-allow-headers': 'content-type',
+    ...headers
   });
 }
 
@@ -85,9 +89,18 @@ function readBody(req) {
   });
 }
 
+function requestIdentity(req) {
+  const auth = authContext(req, accountStore);
+  if (auth.user) return { owner: `account-${auth.user.id}`, user: auth.user, preferences: accountStore.preferenceMap(auth.user.id), headers: {} };
+  const raw = String(req.headers.cookie || '').split(';').map(part => part.trim()).find(part => part.startsWith('shiguang_guest='))?.slice(16) || '';
+  const guest = /^[a-f0-9-]{36}$/i.test(raw) ? raw : randomUUID();
+  return { owner: `guest-${guest}`, user: null, preferences: {}, headers: raw ? {} : { 'set-cookie': `shiguang_guest=${guest}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000` } };
+}
+
 const server = http.createServer(async (req, res) => {
   if (req.method === 'OPTIONS') return sendJson(res, 204, {});
   if (req.method === 'GET' && req.url === '/health') return sendJson(res, 200, { ok: true, service: 'taobao-search', agentRuntime: isWitEnabled() ? 'wit3' : 'legacy' });
+  if (await handleAccountRequest(req, res, { store: accountStore, readBody, sendJson })) return;
   if (req.method === 'GET' && req.url?.startsWith('/api/content/media/')) {
     const match = req.url.match(/^\/api\/content\/media\/([a-zA-Z0-9]+)\/([a-zA-Z0-9]+_[1-9][0-9]*\.(?:jpg|png|webp|mp4))$/);
     if (!match || !match[2].startsWith(`${match[1]}_`)) return sendJson(res, 404, { ok: false });
@@ -101,8 +114,10 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && serveStatic(res, req.url)) return;
   if (req.method === 'POST' && req.url === '/api/desktop/chat') {
     try {
-      const result = await desktopChat(JSON.parse(await readBody(req)));
-      return sendJson(res, result.ok ? 200 : 502, result);
+      const identity = requestIdentity(req);
+      const result = await desktopChat(JSON.parse(await readBody(req)), { owner: identity.owner, profilePreferences: identity.preferences });
+      if (identity.user && result.preferences) accountStore.learnFromAgent(identity.user.id, result.preferences);
+      return sendJson(res, result.ok ? 200 : 502, result, identity.headers);
     } catch (error) { return sendJson(res, 400, {ok:false,error:{code:'INVALID_REQUEST',message:error.message}}); }
   }
   if (req.method === 'POST' && req.url === '/internal/dingdang/session') {
@@ -132,13 +147,17 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'POST' && req.url === '/api/chat') {
     try {
       const body = JSON.parse(await readBody(req) || '{}');
+      const identity = requestIdentity(req);
+      const userId = identity.owner;
+      const sessionId = scopedId(identity.owner, body.sessionId || 'mobile');
       const structured = !isWitEnabled() && isStructuredChatRequest(body);
       const result = structured
-        ? await chatStructured({ sessionId: body.sessionId, userId: body.userId, message: body.message, answer: body.answer })
+        ? await chatStructured({ sessionId, userId, message: body.message, answer: body.answer })
         : isWitEnabled()
-        ? await chatViaWit({ sessionId: body.sessionId, userId: body.userId, message: body.message, answer: body.answer, recordId: body.recordId })
-        : await chat({ sessionId: body.sessionId, message: body.message });
-      return sendJson(res, result.ok ? 200 : 502, result);
+        ? await chatViaWit({ sessionId, userId, message: body.message, answer: body.answer, profilePreferences: identity.preferences, recordId: body.recordId })
+        : await chat({ sessionId, message: body.message });
+      if (identity.user && result.preferences) accountStore.learnFromAgent(identity.user.id, result.preferences);
+      return sendJson(res, result.ok ? 200 : 502, result, identity.headers);
     } catch {
       return sendJson(res, 400, { ok: false, error: { code: 'INVALID_JSON', message: '请求体需要是合法 JSON' } });
     }
@@ -150,20 +169,22 @@ const server = http.createServer(async (req, res) => {
     } catch {
       return sendJson(res, 400, { ok: false, error: { code: 'INVALID_JSON', message: '请求体需要是合法 JSON' } });
     }
-    sendSseHeaders(res);
+    const identity = requestIdentity(req);
+    sendSseHeaders(res, identity.headers);
     try {
       const structured = !isWitEnabled() && isStructuredChatRequest(body);
+      const sessionId = scopedId(identity.owner, body.sessionId || 'mobile');
       const result = structured
         ? await chatStructured({
-          sessionId: body.sessionId,
-          userId: body.userId,
+          sessionId,
+          userId: identity.owner,
           message: body.message,
           answer: body.answer,
           onPhase: async (phase) => writeSse(res, 'phase', phase)
         })
         : isWitEnabled()
-          ? await emitWitProgress(res, chatViaWit({ sessionId: body.sessionId, userId: body.userId, message: body.message, answer: body.answer, recordId: body.recordId }))
-          : await chat({ sessionId: body.sessionId, message: body.message });
+          ? await emitWitProgress(res, chatViaWit({ sessionId, userId: identity.owner, message: body.message, answer: body.answer, profilePreferences: identity.preferences, recordId: body.recordId }))
+          : await chat({ sessionId, message: body.message });
       writeSse(res, result.ok ? 'result' : 'error', result);
       writeSse(res, 'done', { ok: result.ok });
     } catch (error) {

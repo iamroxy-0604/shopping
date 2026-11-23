@@ -49,6 +49,7 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, age
             payload = await agent.chat(
                 request.get("sessionId"), request.get("message"), request.get("userId"),
                 new_conversation=request.get("newConversation", False), answer=request.get("answer"),
+                profile_preferences=request.get("profilePreferences"),
             )
             status = 200  # Node bridge relays application errors only for 2xx responses.
     except (ValueError, UnicodeError, json.JSONDecodeError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):

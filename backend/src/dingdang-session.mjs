@@ -19,7 +19,7 @@ export function workspaceDocument() {
   const folder=path.join(base,'../public/desktop');
   const assets=Object.fromEntries(fs.readdirSync(path.join(folder,'assets')).map(name=>[name,`data:image/${name.endsWith('.svg')?'svg+xml':name.endsWith('.jpg')?'jpeg':'png'};base64,${fs.readFileSync(path.join(folder,'assets',name)).toString('base64')}`]));
   // Product photographs are remote HTTPS facts. Only the small host logo/icons travel in the script.
-  for(const key of ['storage.png','lamp.png','tray.png'])delete assets[key];
+  for(const key of ['storage.png','lamp.png','tray.png','preference-still-life.png'])delete assets[key];
   return {html:'<!doctype html><html lang="zh-CN"><head></head><body><div id="app"></div></body></html>',css:fs.readFileSync(path.join(folder,'styles.css'),'utf8'),script:`window.SHOPPING_ASSETS=${JSON.stringify(assets)};\n${fs.readFileSync(path.join(folder,'app.js'),'utf8')}`};
 }
 

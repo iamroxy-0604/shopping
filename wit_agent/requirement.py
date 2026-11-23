@@ -418,6 +418,14 @@ def derive_legacy_preferences(requirement: dict | None) -> dict:
             preferences["minPrice"] = price["min"]
         if price.get("max") is not None:
             preferences["maxPrice"] = price["max"]
+    # Questionnaire answers are stored as structured attributes. Promote only
+    # the reusable cross-category scene into the legacy preference projection;
+    # product-specific answers (capacity, heating type, etc.) stay session-scoped.
+    scene = (requirement.get("otherAttributes") or {}).get("scene")
+    if isinstance(scene, dict):
+        scene = scene.get("normalized") or scene.get("raw")
+    if isinstance(scene, str) and scene.strip():
+        preferences["scene"] = scene.strip()
     return preferences
 
 

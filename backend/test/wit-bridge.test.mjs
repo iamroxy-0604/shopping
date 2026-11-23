@@ -63,3 +63,17 @@ test('Wit 桥接把问卷答案连同会话标识转发', async () => {
   });
   assert.equal(result.type, 'results');
 });
+
+test('Wit 桥接把已登录用户的长期偏好传入新会话', async () => {
+  const profilePreferences = { material: ['棉质', '宽松'], style: ['简洁', '低饱和'] };
+  await chatViaWit({
+    sessionId: 'new-session', userId: 'account-a', message: '帮我选件外套', profilePreferences,
+    env: { WIT_AGENT_URL: 'http://127.0.0.1:8765' },
+    fetchImpl: async (_url, options) => {
+      assert.deepEqual(JSON.parse(options.body), {
+        sessionId: 'new-session', userId: 'account-a', message: '帮我选件外套', profilePreferences
+      });
+      return { ok: true, json: async () => ({ ok: true, type: 'question', message: '好的', items: [] }) };
+    }
+  });
+});

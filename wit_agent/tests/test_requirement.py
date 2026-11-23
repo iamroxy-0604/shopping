@@ -46,6 +46,18 @@ def test_brand_replacement_keeps_category_and_budget():
     assert legacy["maxPrice"] == 500
 
 
+def test_questionnaire_scene_is_projected_as_reusable_preference():
+    requirement = merge_requirement(None, {
+        "intent": "refine_search",
+        "changes": {"otherAttributes": {"set": {
+            "scene": {"raw": "家里", "normalized": "家里", "source": "explicit",
+                      "evidence": "家里", "hard": False},
+        }}},
+    }, "家里")
+
+    assert derive_legacy_preferences(requirement)["scene"] == "家里"
+
+
 def test_requirement_drives_search_and_category_alias_filter(tmp_path):
     async def scenario():
         calls = []
