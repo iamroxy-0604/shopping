@@ -44,8 +44,10 @@ async def product_api_search(query: str, filters: dict) -> dict:
     # HTTP(S)/SOCKS proxy variables inherited from the desktop environment.
     async with httpx.AsyncClient(timeout=9.0, trust_env=False) as client:
         response = await client.post(url, json=body)
-        response.raise_for_status()
-        return response.json()
+        payload = response.json()
+        if not response.is_success and not (isinstance(payload, dict) and payload.get("ok") is False):
+            response.raise_for_status()
+        return payload
 
 
 def normalize_product(raw: dict) -> dict | None:
@@ -481,9 +483,13 @@ class ShoppingAgent:
         try:
             model = ctx.invocation.component_context.get(MODEL)
             planned = await questionnaire_plan(model, ctx.invocation, goal, category, preferences,
-                                               requirement, asked_fields)
+                                               requirement, asked_fields,
+                                               lambda code: ctx.state.update(diagnostic_code=code))
         except LookupError:
             planned = []
+            ctx.state["diagnostic_code"] = "QUESTIONNAIRE_MODEL_UNAVAILABLE"
+        if len(planned) < 3:
+            ctx.state.setdefault("diagnostic_code", "QUESTIONNAIRE_FALLBACK")
         fallback = default_questionnaire(category, preferences)
         questions = [*(planned + fallback[len(planned):3]), fallback[3]]
         source = "llm" if len(planned) == 3 else "fallback"
@@ -838,13 +844,25 @@ class ShoppingAgent:
                 except (httpx.HTTPError, OSError, TimeoutError, ValueError):
                     if attempt == 0:
                         state["search_error"] = "商品搜索暂时不可用，请稍后重试"
+                        state["diagnostic_code"] = "PRODUCT_SOURCE_EXCEPTION"
                     continue
                 if isinstance(payload, dict) and not payload.get("ok", True):
                     if attempt == 0:
                         error = payload.get("error")
-                        state["search_error"] = str(
-                            error.get("message") if isinstance(error, dict) else "商品搜索暂时不可用"
-                        )
+                        code = error.get("code") if isinstance(error, dict) else None
+                        source_results = payload.get("sources")
+                        if code == "ALL_SOURCES_FAILED" and isinstance(source_results, list) and len(source_results) == 1:
+                            source_error = source_results[0].get("error") if isinstance(source_results[0], dict) else None
+                            if isinstance(source_error, dict):
+                                code = source_error.get("code") or code
+                        state["diagnostic_code"] = {
+                            "TIMEOUT": "PRODUCT_SOURCE_TIMEOUT",
+                            "RATE_LIMITED": "PRODUCT_SOURCE_RATE_LIMITED",
+                            "CONFIG_ERROR": "PRODUCT_SOURCE_CONFIG_ERROR",
+                            "NETWORK_ERROR": "PRODUCT_SOURCE_EXCEPTION",
+                            "ALL_SOURCES_FAILED": "ALL_SOURCES_FAILED",
+                        }.get(code, "SEARCH_ERROR") if isinstance(code, str) else "SEARCH_ERROR"
+                        state["search_error"] = "商品搜索暂时不可用，请稍后重试"
                     continue
                 raw = payload.get("items", []) if isinstance(payload, dict) else payload
                 if not isinstance(raw, list):
@@ -982,6 +1000,7 @@ class ShoppingAgent:
                     state["items"] = taobao_items[:3]
             if state["items"]:
                 state.pop("search_error", None)
+                state.pop("diagnostic_code", None)
         except Exception as exc:
             self._log_category_event(
                 "retrieval_failed", sessionId=state["session_id"],
@@ -1095,6 +1114,19 @@ class ShoppingAgent:
             "emotion": copy.deepcopy(state["emotion"]), "policy": copy.deepcopy(state["policy"]),
             "requirementDebug": requirement_debug(state.get("requirement")),
         }
+        if state.get("narrative_error"):
+            state["diagnostic_code"] = {
+                "model_unavailable": "NARRATIVE_MODEL_UNAVAILABLE",
+                "model_timeout": "NARRATIVE_TIMEOUT",
+                "model_request_failed": "NARRATIVE_REQUEST_FAILED",
+                "invalid_output": "NARRATIVE_INVALID_OUTPUT",
+                "missing_narrative_fields": "NARRATIVE_INVALID_OUTPUT",
+                "invalid_product_reasons": "NARRATIVE_INVALID_OUTPUT",
+            }.get(state["narrative_error"], "NARRATIVE_UNAVAILABLE")
+        elif kind == "results" and not state["items"]:
+            state["diagnostic_code"] = "NO_MATCHES"
+        if state.get("diagnostic_code"):
+            state["response"]["diagnosticCode"] = state["diagnostic_code"]
         if kind == "error":
             state["response"]["error"] = {"code": "NARRATIVE_UNAVAILABLE" if state.get("narrative_error") else "SEARCH_ERROR", "message": message}
 

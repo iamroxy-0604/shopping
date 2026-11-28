@@ -8,9 +8,20 @@ Wit 正式链路现已在问卷和搜索之前加入 `ShoppingRequirement v1`：
 
 现在也包含一个可直接打开的 MVP 页面：启动服务后访问 <http://localhost:3000/>，即可输入需求、接收追问并查看商品卡片。
 
+## 运营后台
+
+1. 在桌面端注册一个专用运营账号。用与服务相同的账户库，在 `backend` 目录执行 `npm run operator -- grant <用户名>`。
+2. 用该账号重新登录，然后打开 `/ops/`。如需撤销权限，运行 `npm run operator -- revoke <用户名>`。授权变更会撤销该账号已有的登录会话。
+3. 可按用户名、昵称或 ID 查用户，撤销活跃会话、停用或恢复账号。每次操作都要求填写原因，操作和审计在一个数据库事务内完成。
+4. 桌面导购发生错误、问卷降级或没有候选时，页面会显示运行编号。后台可按编号查询阶段和原因。后台问题记录仅保存运行编号、账户 ID、阶段、结果、结构化原因码、时间和耗时。
+
+账户库默认位于 `backend/data/accounts.sqlite3`，可用 `ACCOUNTS_DB` 覆盖。生产须通过 HTTPS 同源访问，反向代理应保留外部 Host。浏览器历史和收藏按账号隔离，旧版未标记归属的数据留在旧键中，页面不会读取或自动认领。新数据仍保存在当前浏览器。
+
+端到端验收使用临时账户库、真实 Node HTTP 入口和浏览器，Wit 由本机测试夹具提供可控成功和失败响应。首次运行可用 `npx playwright install chromium` 安装测试浏览器，或设置 `PLAYWRIGHT_CHROMIUM_EXECUTABLE` 指向本机 Chromium。运行 `npm run test:e2e:ops`。
+
 ## 启动
 
-需要 Node.js 18+（内置 `fetch`）。
+需要 Node.js 22.13+，账户存储使用内置 SQLite。
 
 ```powershell
 cd backend

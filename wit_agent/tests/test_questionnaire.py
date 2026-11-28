@@ -56,6 +56,7 @@ def test_questionnaire_generation_logs_llm_or_fallback_source(tmp_path, monkeypa
 
     monkeypatch.setattr(agent_module, "questionnaire_plan", llm_plan)
     run(agent._questions_for_goal(ctx, "snack", {}, "find snacks"))
+    assert "diagnostic_code" not in ctx.state
 
     ctx.state["session_id"] = "fallback-session"
 
@@ -65,6 +66,7 @@ def test_questionnaire_generation_logs_llm_or_fallback_source(tmp_path, monkeypa
     monkeypatch.setattr(agent_module, "questionnaire_plan", fallback_plan)
     run(agent._questions_for_goal(ctx, "snack", {}, "find snacks"))
 
+    assert ctx.state["diagnostic_code"] == "QUESTIONNAIRE_FALLBACK"
     records = [
         json.loads(line)
         for line in (tmp_path / "questionnaire.events.jsonl").read_text(encoding="utf-8").splitlines()
@@ -386,6 +388,33 @@ def test_new_session_and_explicit_category_switch_reset_shopping_task(tmp_path):
     run(scenario())
 
 
+def test_search_failure_keeps_safe_source_diagnostic(tmp_path, monkeypatch):
+    import httpx
+
+    client = httpx.AsyncClient
+
+    def respond(request):
+        return httpx.Response(502, json={
+            "ok": False, "items": [],
+            "error": {"code": "ALL_SOURCES_FAILED", "message": "upstream detail"},
+            "sources": [{"source": "taobao", "error": {"code": "TIMEOUT"}}],
+        })
+
+    def local_client(**kwargs):
+        return client(transport=httpx.MockTransport(respond), **kwargs)
+
+    monkeypatch.setattr(agent_module.httpx, "AsyncClient", local_client)
+
+    async def scenario():
+        async with ShoppingAgent(tmp_path / "search.db", questionnaire_enabled=False) as agent:
+            failed = await agent.chat("s", "我想买一条日系裤子，预算300元以内")
+            assert failed["error"]["code"] == "SEARCH_ERROR"
+            assert failed["diagnosticCode"] == "PRODUCT_SOURCE_TIMEOUT"
+            assert "upstream detail" not in failed["message"]
+
+    run(scenario())
+
+
 def test_narration_failure_has_no_template_and_retry_reuses_products(tmp_path):
     async def scenario():
         searches = []
@@ -400,6 +429,7 @@ def test_narration_failure_has_no_template_and_retry_reuses_products(tmp_path):
         async with ShoppingAgent(tmp_path / "retry.db", search, questionnaire_enabled=False) as agent:
             failed = await agent.chat("s", "我想买一条日系裤子，预算300元以内")
             assert failed["type"] == "error" and failed["error"]["code"] == "NARRATIVE_UNAVAILABLE"
+            assert failed["diagnosticCode"] == "NARRATIVE_MODEL_UNAVAILABLE"
             assert failed["items"] == [] and failed["summary"] == ""
             assert len(failed["candidateItems"]) == 2
             assert "各有自己的看点" not in failed["message"]

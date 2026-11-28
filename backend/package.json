@@ -6,7 +6,9 @@
     "start:desktop": "node src/start-wit.mjs",
     "start": "npm --prefix ../link-bridge run build:shopping && node src/server.mjs",
     "start:wit": "npm --prefix ../link-bridge run build:shopping && node src/start-wit.mjs",
-    "test": "node --test"
+    "test": "node --test",
+    "test:e2e:ops": "node test-e2e/operations.mjs",
+    "operator": "node src/operator-cli.mjs"
   },
   "dependencies": {
     "@jackwener/opencli": "^1.8.8",
@@ -15,5 +17,8 @@
   },
   "overrides": {
     "undici": "7.29.1"
+  },
+  "devDependencies": {
+    "playwright": "1.62.1"
   }
 }

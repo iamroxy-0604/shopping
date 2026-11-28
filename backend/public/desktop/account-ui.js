@@ -13,11 +13,39 @@
   const keyLabel = (key) => ({ style:'设计', material:'穿着', color:'颜色', scene:'场景', dislikes:'不喜欢', maxPrice:'常用预算' })[key] || key;
 
   class AccountUI {
-    constructor() { this.user = null; this.preferences = []; this.settings = {}; this.mode = 'login'; }
-    async init() {
-      const payload = await api('/api/auth/session').catch(() => ({ user: null }));
-      this.user = payload.user || null;
+    constructor() {
+      this.user = null; this.preferences = []; this.settings = {}; this.mode = 'login';
+      this.identityVersion = 0;
+      window.addEventListener('storage', event => {
+        if (event.key !== 'shiguang.auth.changed') return;
+        this.close();
+        this.onIdentity?.(null);
+        this.init();
+      });
+      window.addEventListener('focus', () => this.init());
+      window.addEventListener('pageshow', event => {
+        if (!event.persisted) return;
+        this.onIdentity?.(null);
+        this.init();
+      });
+    }
+    setIdentity(user, notify = false) {
+      const changed = this.user?.id !== user?.id;
+      this.identityVersion++;
+      this.user = user;
+      if (changed) { this.preferences = []; this.settings = {}; this.close(); }
+      this.onIdentity?.(user?.id || 'guest');
       this.updateAccountButton();
+      if (notify) try { localStorage.setItem('shiguang.auth.changed', crypto.randomUUID()); } catch {}
+    }
+    async init() {
+      const version = ++this.identityVersion;
+      try {
+        const payload = await api('/api/auth/session');
+        if (this.identityVersion === version) this.setIdentity(payload.user || null);
+      } catch {
+        if (this.identityVersion === version) this.onIdentity?.(null);
+      }
     }
     updateAccountButton() {
       const button = document.querySelector('.rail-account');
@@ -27,13 +55,19 @@
     }
     async refresh() {
       if (!this.user) return;
+      const userId = this.user.id;
       const [me, prefs] = await Promise.all([api('/api/me'), api('/api/me/preferences')]);
+      if (this.user?.id !== userId || me.user.id !== userId) return;
       this.user = me.user; this.settings = me.settings; this.preferences = prefs.items || [];
       this.updateAccountButton();
     }
     async open() {
-      if (this.user) { await this.refresh(); this.renderProfileDrawer(); }
-      else this.renderLoginDrawer();
+      if (this.user) await this.init();
+      if (!this.user) { this.renderLoginDrawer(); return; }
+      const userId = this.user.id;
+      await this.refresh().catch(() => this.init());
+      if (this.user?.id === userId) this.renderProfileDrawer();
+      else if (!this.user) this.renderLoginDrawer();
     }
     close() {
       document.querySelector('.account-overlay')?.remove();
@@ -76,7 +110,9 @@
         button.disabled = true; overlay.querySelector('.auth-error').textContent = '';
         try {
           const payload = await api(register ? '/api/auth/register' : '/api/auth/login', { method:'POST', body:JSON.stringify({ ...data, deviceLabel:navigator.platform || '当前浏览器' }) });
-          this.user = payload.user; await this.refresh(); this.renderProfileDrawer();
+          this.setIdentity(payload.user, true);
+          await this.refresh().catch(() => this.init());
+          if (this.user?.id === payload.user.id) this.renderProfileDrawer();
         } catch (error) { overlay.querySelector('.auth-error').textContent = error.message; button.disabled = false; }
       };
       requestAnimationFrame(() => form.elements[register ? 'nickname' : 'loginName']?.focus());
@@ -99,7 +135,7 @@
       overlay.querySelector('[data-profile-page="memories"]').onclick = () => this.renderMemoryDrawer();
       overlay.querySelectorAll('[data-profile-page="security"], [data-profile-edit]').forEach(button => button.onclick = () => this.renderSecurityDrawer());
       overlay.querySelector('[data-portrait-edit]').onclick = () => this.editPortrait();
-      overlay.querySelector('.profile-logout').onclick = async () => { await api('/api/auth/logout', { method:'POST', body:'{}' }); this.user = null; this.preferences = []; this.updateAccountButton(); this.renderLoginDrawer(); };
+      overlay.querySelector('.profile-logout').onclick = async () => { await api('/api/auth/logout', { method:'POST', body:'{}' }); this.setIdentity(null, true); this.renderLoginDrawer(); };
     }
     async editPortrait() {
       const value = window.prompt('用一句积极的话描述你的购物风格', this.user.portrait || '');

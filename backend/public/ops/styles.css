@@ -1,0 +1,55 @@
+:root {
+  color: #203231;
+  background: #f3f6f3;
+  font: 15px/1.55 "Segoe UI", "Microsoft YaHei", sans-serif;
+  --line: #d8e1dc;
+  --accent: #205949;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.masthead {
+  background: #153c34;
+  color: #fff;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  padding: 22px max(20px, calc((100% - 1120px) / 2));
+}
+.masthead div { display: flex; align-items: baseline; gap: 14px; }
+.masthead strong { color: #bcddd1; }
+.masthead a { color: #fff; }
+h1, h2 { margin: 0; line-height: 1.2; }
+h1 { font-size: 22px; }
+h2 { font-size: 19px; }
+main { max-width: 1160px; margin: auto; padding: 20px; }
+#notice { margin: 0 0 12px; color: #3b5850; }
+#notice:empty { display: none; }
+section { background: #fff; border: 1px solid var(--line); border-radius: 12px; margin-bottom: 16px; padding: 20px; }
+section form { margin: 16px 0; }
+label { display: block; font-weight: 600; margin-bottom: 6px; }
+.form-row, .section-head { display: flex; align-items: center; gap: 10px; }
+.section-head { justify-content: space-between; margin-bottom: 16px; }
+input, textarea, button { font: inherit; border-radius: 6px; }
+input, textarea { border: 1px solid #aabdb4; color: inherit; background: #fff; padding: 7px 10px; }
+input { width: min(380px, 100%); min-width: 0; }
+textarea { width: 100%; resize: vertical; }
+button { cursor: pointer; border: 1px solid transparent; background: var(--accent); color: #fff; padding: 7px 12px; white-space: nowrap; }
+button.secondary { background: #fff; color: var(--accent); border-color: #acbfb6; }
+button.danger { color: #922e27; border-color: #dcbdb9; }
+button:disabled { opacity: .55; cursor: default; }
+.table-region { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; text-align: left; }
+th, td { padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { background: #edf3ef; white-space: nowrap; }
+td { overflow-wrap: anywhere; }
+td small { color: #4e665e; }
+.actions { display: flex; gap: 5px; flex-wrap: wrap; }
+dialog { width: min(470px, calc(100% - 32px)); border: 1px solid var(--line); border-radius: 12px; padding: 22px; color: inherit; }
+dialog::backdrop { background: #12232199; }
+#action-error { color: #922e27; }
+@media (max-width: 600px) {
+  main, section { padding: 12px; }
+  .masthead { padding: 14px; }
+  th, td { padding: 7px; }
+}

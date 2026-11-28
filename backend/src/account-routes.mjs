@@ -7,6 +7,7 @@ function sameOrigin(req) {
 }
 
 function errorStatus(error) {
+  if (error.code === 'ACCOUNT_DISABLED') return 403;
   if (error.code === 'VERSION_CONFLICT') return 409;
   if (error.code === 'INVALID_CREDENTIALS') return 401;
   if (error.code === 'LOGIN_EXISTS') return 409;
@@ -24,6 +25,7 @@ export async function handleAccountRequest(req, res, { store, readBody, sendJson
   if (!['GET','HEAD'].includes(req.method) && !sameOrigin(req)) {
     sendJson(res, 403, { ok: false, error: { code: 'ORIGIN_MISMATCH', message: '请求来源不匹配' } }); return true;
   }
+  res.setHeader('cache-control', 'no-store');
   const { token, user } = authContext(req, store);
   const body = async () => JSON.parse(await readBody(req) || '{}');
   const requireUser = () => { if (!user) { sendJson(res, 401, { ok: false, error: { code: 'AUTH_REQUIRED', message: '请先登录' } }); return false; } return true; };

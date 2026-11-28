@@ -193,7 +193,7 @@ async def narrative_plan(model, invocation, text: str, emotion: dict, items: lis
 
 async def questionnaire_plan(model, invocation, text: str, category: str, known: dict,
                              requirement: dict | None = None,
-                             asked_fields: list[str] | None = None) -> list[dict]:
+                             asked_fields: list[str] | None = None, on_failure=None) -> list[dict]:
     """Generate executable questions whose answers map to requirement fields."""
     instruction = (
         "你是购物导购。根据本轮目标和已有条件，为当前商品设计三道不同的简短追问，"
@@ -209,7 +209,12 @@ async def questionnaire_plan(model, invocation, text: str, category: str, known:
             "shoppingRequirement": requirement or {}, "askedFields": asked_fields or [],
             "sourceCapabilities": SOURCE_CAPABILITIES,
         })
-    except Exception:
+    except Exception as exc:
+        if on_failure:
+            reason = ("QUESTIONNAIRE_TIMEOUT" if isinstance(exc, TimeoutError)
+                      else "QUESTIONNAIRE_INVALID_OUTPUT" if isinstance(exc, json.JSONDecodeError)
+                      else "QUESTIONNAIRE_REQUEST_FAILED")
+            on_failure(reason)
         return []
     rows = raw.get("questions")
     if not isinstance(rows, list):
@@ -221,8 +226,8 @@ async def questionnaire_plan(model, invocation, text: str, category: str, known:
         title, options = row.get("title"), row.get("options")
         legacy_fields = ("otherAttributes.useCase", "scenes", "otherAttributes.priority")
         field = str(row.get("field") or legacy_fields[len(valid)]).strip()
-        affects = [value for value in row.get("affects", [])
-                   if value in {"query", "filter", "ranking"}]
+        raw_affects = row.get("affects")
+        affects = [value for value in raw_affects if value in ("query", "filter", "ranking")] if isinstance(raw_affects, list) else []
         if not affects and "field" not in row:
             affects = ["query", "ranking"]
         if (not isinstance(title, str) or not 5 <= len(title) <= 60

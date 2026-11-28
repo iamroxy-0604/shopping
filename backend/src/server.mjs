@@ -15,11 +15,14 @@ import { timingSafeEqual } from 'node:crypto';
 import { randomUUID } from 'node:crypto';
 import { AccountStore } from './account-store.mjs';
 import { authContext, handleAccountRequest } from './account-routes.mjs';
+import { Operations } from './operations.mjs';
+import { handleOperations } from './operations-routes.mjs';
 
 loadDotEnv();
 const port = Number(process.env.PORT || 3000);
 const dingdangSessions = new DingdangSessions();
-const accountStore = new AccountStore(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../data/accounts.sqlite3'));
+const accountStore = new AccountStore();
+const operations = new Operations(accountStore.db);
 
 function loadDotEnv() {
   const envPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../.env');
@@ -70,7 +73,7 @@ async function emitWitProgress(res, resultPromise) {
 
 function serveStatic(res, url) {
   const pathname = new URL(url, 'http://localhost').pathname;
-  const relative = pathname === '/' ? 'desktop/index.html' : pathname === '/mobile/' ? 'index.html' : pathname === '/desktop/' ? 'desktop/index.html' : pathname.slice(1);
+  const relative = pathname === '/' ? 'desktop/index.html' : pathname === '/mobile/' ? 'index.html' : pathname === '/desktop/' ? 'desktop/index.html' : pathname === '/ops/' || pathname === '/ops' ? 'ops/index.html' : pathname.slice(1);
   if (!/^[a-zA-Z0-9._/-]+$/.test(relative) || relative.includes('..')) return false;
   const filePath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../public', relative);
   if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return false;
@@ -91,16 +94,17 @@ function readBody(req) {
 
 function requestIdentity(req) {
   const auth = authContext(req, accountStore);
-  if (auth.user) return { owner: `account-${auth.user.id}`, user: auth.user, preferences: accountStore.preferenceMap(auth.user.id), headers: {} };
+  if (auth.user) return { owner: `account-${auth.user.id}`, user: auth.user, preferences: accountStore.preferenceMap(auth.user.id), token: auth.token, headers: {} };
   const raw = String(req.headers.cookie || '').split(';').map(part => part.trim()).find(part => part.startsWith('shiguang_guest='))?.slice(16) || '';
   const guest = /^[a-f0-9-]{36}$/i.test(raw) ? raw : randomUUID();
-  return { owner: `guest-${guest}`, user: null, preferences: {}, headers: raw ? {} : { 'set-cookie': `shiguang_guest=${guest}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000` } };
+  return { owner: `guest-${guest}`, user: null, preferences: {}, token: auth.token, headers: raw ? {} : { 'set-cookie': `shiguang_guest=${guest}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000` } };
 }
 
 const server = http.createServer(async (req, res) => {
   if (req.method === 'OPTIONS') return sendJson(res, 204, {});
   if (req.method === 'GET' && req.url === '/health') return sendJson(res, 200, { ok: true, service: 'taobao-search', agentRuntime: isWitEnabled() ? 'wit3' : 'legacy' });
   if (await handleAccountRequest(req, res, { store: accountStore, readBody, sendJson })) return;
+  if (await handleOperations(req, res, { store: accountStore, operations, readBody, sendJson })) return;
   if (req.method === 'GET' && req.url?.startsWith('/api/content/media/')) {
     const match = req.url.match(/^\/api\/content\/media\/([a-zA-Z0-9]+)\/([a-zA-Z0-9]+_[1-9][0-9]*\.(?:jpg|png|webp|mp4))$/);
     if (!match || !match[2].startsWith(`${match[1]}_`)) return sendJson(res, 404, { ok: false });
@@ -113,12 +117,34 @@ const server = http.createServer(async (req, res) => {
   }
   if (req.method === 'GET' && serveStatic(res, req.url)) return;
   if (req.method === 'POST' && req.url === '/api/desktop/chat') {
+    const started = Date.now();
+    const identity = requestIdentity(req);
+    const { token } = identity;
+    const expectedAccount = req.headers['x-shopping-account'];
+    const identityChanged = () => sendJson(res, 401, { ok: false, error: {
+      code: 'ACCOUNT_CHANGED', message: '登录状态已变化，请核对当前账号后重试。'
+    } });
+    if ((token && !identity.user && expectedAccount !== 'guest') || (expectedAccount && expectedAccount !== (identity.user?.id || 'guest')))
+      return identityChanged();
+    let body;
+    try { body = JSON.parse(await readBody(req)); }
+    catch { return sendJson(res, 400, { ok: false, error: { code: 'INVALID_REQUEST', message: '请求格式不正确' } }); }
+    if (identity.user && !accountStore.sessionUserId(token)) return identityChanged();
+    let result;
     try {
-      const identity = requestIdentity(req);
-      const result = await desktopChat(JSON.parse(await readBody(req)), { owner: identity.owner, profilePreferences: identity.preferences });
+      result = await desktopChat(body, { owner: identity.owner, profilePreferences: identity.preferences });
+      if (identity.user && !accountStore.sessionUserId(token)) return identityChanged();
       if (identity.user && result.preferences) accountStore.learnFromAgent(identity.user.id, result.preferences);
-      return sendJson(res, result.ok ? 200 : 502, result, identity.headers);
-    } catch (error) { return sendJson(res, 400, {ok:false,error:{code:'INVALID_REQUEST',message:error.message}}); }
+    } catch (error) {
+      if (error.code === 'INVALID_REQUEST')
+        return sendJson(res, 400, { ok: false, error: { code: error.code, message: error.message } });
+      result = { ok: false, type: 'error', items: [], error: { code: 'INTERNAL_ERROR', message: '导购服务暂时不可用' } };
+      logEvent('desktop_chat_failed', { errorType: error.name });
+    }
+    let runId;
+    try { runId = operations.recordRecommendation(identity.user?.id, result, started); }
+    catch (error) { logEvent('recommendation_issue_write_failed', { errorType: error.name }); }
+    return sendJson(res, result.ok ? 200 : 502, { ...result, ...(runId ? { runId } : {}) }, identity.headers);
   }
   if (req.method === 'POST' && req.url === '/internal/dingdang/session') {
     const expected = Buffer.from(`Bearer ${process.env.DINGDANG_ADAPTER_TOKEN || ''}`);
@@ -212,7 +238,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(port, () => {
+server.listen(port, process.env.SHOPPING_BIND_HOST || undefined, () => {
   logEvent('server_started', { port });
-  console.log(`Shopping backend listening on http://localhost:${port}`);
+  console.log('Shopping backend listening on http://localhost:' + server.address().port);
 });

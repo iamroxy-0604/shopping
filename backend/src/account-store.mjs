@@ -2,6 +2,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual, createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const defaultAccountsDb = fileURLToPath(new URL('../data/accounts.sqlite3', import.meta.url));
 
 const now = () => new Date().toISOString();
 const clean = (value, max = 200) => String(value ?? '').trim().slice(0, max);
@@ -25,10 +28,11 @@ function passwordMatches(password, encoded) {
 const tokenHash = (token) => createHash('sha256').update(token).digest('hex');
 
 export class AccountStore {
-  constructor(file) {
+  constructor(file = process.env.ACCOUNTS_DB || defaultAccountsDb) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     this.db = new DatabaseSync(file);
     this.db.exec(`
+      PRAGMA busy_timeout=5000;
       PRAGMA journal_mode=WAL;
       PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS accounts(
@@ -40,6 +44,11 @@ export class AccountStore {
         id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
         token_hash TEXT NOT NULL UNIQUE, device_label TEXT NOT NULL,
         created_at TEXT NOT NULL, expires_at TEXT NOT NULL, revoked_at TEXT
+      );
+      CREATE TABLE IF NOT EXISTS account_controls(
+        user_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+        operator INTEGER NOT NULL DEFAULT 0,
+        disabled_at TEXT
       );
       CREATE INDEX IF NOT EXISTS auth_sessions_token ON auth_sessions(token_hash);
       CREATE TABLE IF NOT EXISTS user_preferences(
@@ -101,15 +110,25 @@ export class AccountStore {
   createSession(userId, deviceLabel) {
     const token = randomBytes(32).toString('base64url');
     const expires = new Date(Date.now() + 30 * 86400_000).toISOString();
-    this.db.prepare('INSERT INTO auth_sessions(id,user_id,token_hash,device_label,created_at,expires_at) VALUES(?,?,?,?,?,?)')
-      .run(randomUUID(), userId, tokenHash(token), clean(deviceLabel, 80) || '当前浏览器', now(), expires);
+    const result = this.db.prepare(
+      'INSERT INTO auth_sessions(id,user_id,token_hash,device_label,created_at,expires_at) ' +
+      'SELECT ?,id,?,?,?,? FROM accounts WHERE id=? AND NOT EXISTS ' +
+      '(SELECT 1 FROM account_controls WHERE user_id=accounts.id AND disabled_at IS NOT NULL)'
+    ).run(randomUUID(), tokenHash(token), clean(deviceLabel, 80) || '当前浏览器', now(), expires, userId);
+    if (!result.changes) throw Object.assign(new Error('此账号已停用'), { code: 'ACCOUNT_DISABLED' });
     return { token, user: this.getUser(userId) };
   }
 
-  authenticate(token) {
+  sessionUserId(token) {
     if (!token) return null;
-    const row = this.db.prepare(`SELECT user_id FROM auth_sessions WHERE token_hash=? AND revoked_at IS NULL AND expires_at>?`).get(tokenHash(token), now());
-    return row ? this.getUser(row.user_id) : null;
+    const row = this.db.prepare(`SELECT s.user_id FROM auth_sessions s LEFT JOIN account_controls c ON s.user_id=c.user_id
+      WHERE s.token_hash=? AND s.revoked_at IS NULL AND s.expires_at>? AND c.disabled_at IS NULL`).get(tokenHash(token), now());
+    return row?.user_id ?? null;
+  }
+
+  authenticate(token) {
+    const userId = this.sessionUserId(token);
+    return userId ? this.getUser(userId) : null;
   }
 
   revoke(token) { if (token) this.db.prepare('UPDATE auth_sessions SET revoked_at=? WHERE token_hash=?').run(now(), tokenHash(token)); }
@@ -227,6 +246,10 @@ export class AccountStore {
       .map(row => ({ id: row.id, label: row.device_label, createdAt: row.created_at, expiresAt: row.expires_at, current: row.token_hash === currentHash }));
   }
   revokeDevice(userId, sessionId) { return this.db.prepare('UPDATE auth_sessions SET revoked_at=? WHERE id=? AND user_id=?').run(now(), sessionId, userId).changes > 0; }
+
+  isOperator(userId) {
+    return !!this.db.prepare('SELECT operator FROM account_controls WHERE user_id=? AND disabled_at IS NULL').get(userId)?.operator;
+  }
 
   preferenceSummary(items) {
     return items.slice(0, 4).map(row => Array.isArray(row.value) ? row.value.join('、') : String(row.value)).filter(Boolean);

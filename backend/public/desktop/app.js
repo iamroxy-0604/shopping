@@ -10,19 +10,28 @@
   const save = (key, value) => { if (!embedded) try { localStorage.setItem(key, JSON.stringify(value)); } catch {} };
   const asset = name => window.SHOPPING_ASSETS?.[name] || `/desktop/assets/${name}`;
   const icon = name => `<img class="icon" src="${escape(asset(name + '.svg'))}" alt="">`;
-  let browserUserId;
-  try { browserUserId=localStorage.getItem('shiguang-flow-user-v1') || 'user-'+uid(); if(!embedded)localStorage.setItem('shiguang-flow-user-v1',browserUserId); } catch { browserUserId='user-'+uid(); }
-  let sessions = read('shiguang.desktop.sessions', []);
-  if(!embedded){
-    const old=read('shiguang-flow-conversations-v1',{});
-    for(const [id,record] of Object.entries(old)){
-      if(sessions.some(x=>x.id===id)||!Array.isArray(record.messages))continue;
-      sessions.push({id,legacySession:true,title:record.title||'之前的购物会话',messages:record.messages.map(m=>m.role==='user'?{role:'user',text:m.content}:{role:'assistant',result:m.content}),draft:'',busy:false,pending:false,error:'',phase:'open',revision:0,preferences:{}});
-    }
+  const emptyState = () => ({
+    id:uid(), messages:[], draft:'', busy:false, pending:false, error:'',
+    revision:0, phase:'open', preferences:{}, title:'我的购物会话'
+  });
+  let scope = null;
+  let sessions = [], favorites = [], state = emptyState(), activeRequest;
+  const scopedKey = name => 'shiguang.desktop.v2.' + scope + '.' + name;
+  function changeIdentity(nextScope) {
+    if (embedded || scope === nextScope) return;
+    activeRequest?.abort();
+    activeRequest = undefined;
+    document.querySelector('dialog.modal')?.remove();
+    scope = nextScope;
+    state = emptyState();
+    sessions = scope ? read(scopedKey('sessions'), []) : [];
+    favorites = scope ? read(scopedKey('favorites'), []).filter(p => !p.demoAsset) : [];
+    const current = scope && read(scopedKey('current'), null);
+    const record = sessions.find(s => s.id === current);
+    if (record) state = {...state, ...record, busy:false, pending:false, error:''};
+    render();
+    if (state.messages.length) scroll('auto');
   }
-  let favorites = embedded ? [] : read('shiguang.desktop.favorites', []).filter(p => !p.demoAsset);
-  let state = {id:uid(), messages:[], draft:'', busy:false, pending:false, error:'', revision:0, phase:'open', preferences:{}, title:'我的购物会话'};
-  if(!embedded){const current=read('shiguang.desktop.current',null);const record=sessions.find(s=>s.id===current);if(record)state={...state,...record,busy:false,pending:false,error:''};}
   let port, nonce, hostSession, requestTimer;
   const pending = new Map();
   const products = () => state.messages.flatMap(m => [...(m.result?.items || []),...(m.result?.candidateItems || [])]).filter((p, i, all) => all.findIndex(q => q.id === p.id) === i);
@@ -71,10 +80,10 @@
     return state.messages.length ? '正在了解你的需求' : '准备开始购物';
   };
   function persist() {
-    if (embedded || !state.messages.length) return;
+    if (embedded || !scope || !state.messages.length) return;
     const record = {...state, busy:false, error:'', pending:false};
     sessions = [record, ...sessions.filter(s => s.id !== state.id)].slice(0, 20);
-    save('shiguang.desktop.sessions', sessions); save('shiguang.desktop.current',state.id);
+    save(scopedKey('sessions'), sessions); save(scopedKey('current'),state.id);
   }
   function capture() { const field = document.getElementById('message'); if (field) state.draft = field.value; }
   function card(p, index = 0) {
@@ -87,7 +96,7 @@
     if (m.role === 'user') return `<section class="message user"><div class="message-avatar">你</div><div class="bubble"><p>${escape(m.text)}</p></div></section>`;
     const r = m.result || {};
     const latest = index === state.messages.length - 1 && state.phase === 'open' && !state.busy && !state.pending;
-    const assistant = `<section class="message assistant"><div class="message-avatar">拾光</div><div class="bubble"><strong>拾光导购</strong><p>${escape(r.message || r.error?.message || '已更新本次购物结果。')}</p></div></section>`;
+    const assistant = `<section class="message assistant"><div class="message-avatar">拾光</div><div class="bubble"><strong>拾光导购</strong><p>${escape(r.message || r.error?.message || '已更新本次购物结果。')}</p>${r.runId ? '<p><small>运行编号 ' + escape(r.runId) + '</small></p>' : ''}</div></section>`;
     const question = r.question ? latest ? `<section class="question"><div class="question-top"><div class="question-count"><span>${escape(r.question.step||1)} / ${escape(r.question.total||1)}</span><div class="question-bars">${Array.from({length:Math.max(1,Number(r.question.total)||1)},(_,i)=>`<i class="${i < (Number(r.question.step)||1) ? 'active' : ''}"></i>`).join('')}</div></div><span class="question-kind">补充问卷</span></div><h3>${escape(r.question.title)}</h3><p class="question-hint">选择最符合你情况的一项，也可以在下方直接补充。</p><div class="options">${(r.question.options || []).map(o => {const value = typeof o === 'string' ? o : o.value || o.label; return `<button class="chip" data-answer="${escape(value)}" data-question="${escape(r.question.id)}">${escape(typeof o==='string'?o:o.label)}</button>`;}).join('')}</div></section>` : `<div class="answered-step">已完成第 ${escape(r.question.step||1)} 题</div>` : '';
     const warnings = r.warnings?.length ? `<div class="source-warning" role="status"><strong>部分商品源暂时不可用</strong><p>${escape(r.warnings.map(row=>row.message || `${row.source} 暂时不可用`).join('；'))}。其余真实候选仍可继续比较。</p></div>` : '';
     const results = r.items?.length ? `<section class="results-block"><div class="results-head"><div><h2>更贴近你需求的候选</h2><p>${r.items.length} 款商品，按当前需求与问卷条件整理。</p></div><span>商品信息以平台实时页面为准</span></div>${warnings}<div class="product-grid">${r.items.map((item,i)=>card(item,i)).join('')}</div><p class="note">成交价、规格、库存和售后以商品页为准。悦买商品如标注首次需求匹配，表示后续问卷条件尚未参与筛选。</p></section>` : warnings;
@@ -100,7 +109,7 @@
     return assistant + question + results + analysis + followUp + candidates + retry + suggestions;
   }
   function render() {
-    const locked = state.busy || state.pending || state.phase !== 'open' || (embedded && !port);
+    const locked = (!embedded && !scope) || state.busy || state.pending || state.phase !== 'open' || (embedded && !port);
     const prefs = Object.entries(state.preferences || {}).filter(([k,v]) => ['style','maxPrice','material','color'].includes(k) && v != null);
     const history = sessions.filter(s=>s.id!==state.id).slice(0,4);
     const historyMarkup = history.length ? history.map(s=>`<button class="history-link" data-session="${escape(s.id)}">${escape(s.title||'购物会话')}</button>`).join('') : '<p class="history-empty">完成购物对话后，会显示在这里</p>';
@@ -150,7 +159,7 @@
     root.querySelectorAll('[data-prompt]').forEach(b=>b.onclick=()=>send(b.dataset.prompt));
     root.querySelectorAll('[data-answer]').forEach(b=>b.onclick=()=>send(b.dataset.answer,{questionId:b.dataset.question,value:b.dataset.answer}));
     root.querySelectorAll('[data-product]').forEach(b=>b.onclick=()=>detail(b.dataset.product));
-    root.querySelectorAll('[data-save]').forEach(b=>b.onclick=()=>{capture();const p=products().find(p=>p.id===b.dataset.save)||favorites.find(p=>p.id===b.dataset.save); favorites=favorites.some(f=>f.id===p.id)?favorites.filter(f=>f.id!==p.id):[...favorites,p];save('shiguang.desktop.favorites',favorites);render();});
+    root.querySelectorAll('[data-save]').forEach(b=>b.onclick=()=>{capture();const p=products().find(p=>p.id===b.dataset.save)||favorites.find(p=>p.id===b.dataset.save); favorites=favorites.some(f=>f.id===p.id)?favorites.filter(f=>f.id!==p.id):[...favorites,p];if(scope)save(scopedKey('favorites'),favorites);render();});
     document.getElementById('composer').onsubmit=e=>{e.preventDefault();capture();send(state.draft);};
     document.getElementById('message').oninput=e=>{state.draft=e.target.value;persist();};
     document.getElementById('message').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();capture();send(state.draft);}};
@@ -184,16 +193,38 @@
     if(name==='finish'){const d=modal('为这次购物收个尾', '<p>结束后将整理本次需求与候选商品。你可以在历史会话里查看结果。</p><footer><button class="primary" id="confirm-finish">确认结束</button></footer>');d.querySelector('#confirm-finish').onclick=()=>{d.close();if(embedded)bridgeRequest('close-request').catch(e=>{state.error=e.message;render();});else{state.phase='closed';state.handoff=`本次需求：${state.title}\n已整理 ${products().length} 件候选商品，收藏 ${favorites.length} 件。\n${products().map(p=>p.title).join('、') || '尚未选定商品，可在新会话继续挑选。'}\n未进行下单或付款。`;persist();render();scroll();}};}
   }
   async function send(text, answer) {
-    if(!text?.trim()||state.busy||state.pending||state.phase!=='open'||(embedded&&!port))return;
+    if((!embedded&&!scope)||!text?.trim()||state.busy||state.pending||state.phase!=='open'||(embedded&&!port))return;
+    const turnState = state;
     text=text.trim();state.busy=true;state.error='';state.draft='';render();scroll();
     try {
       if(embedded){adopt(await bridgeRequest('user-action',{revision:state.revision,input:answer?{type:'action',actionId:'shopping.answer',arguments:answer,contextRefs:['shopping.workspace']}:{type:'message',text,resourceRefs:[]}}));}
       else {
-        const response=await fetch('/api/desktop/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:state.id,userId:browserUserId,message:text,answer,legacySession:state.legacySession===true}),signal:AbortSignal.timeout(250000)});const r=await response.json();if(typeof r.ok!=='boolean')throw Error(r.error?.message||'导购服务暂时不可用，请稍后重试。');
+        const controller = new AbortController();
+        activeRequest = controller;
+        const response = await fetch('/api/desktop/chat', {
+          method:'POST', headers:{'Content-Type':'application/json', 'X-Shopping-Account':scope},
+          body:JSON.stringify({sessionId:state.id,message:text,answer}),
+          signal:AbortSignal.any([controller.signal, AbortSignal.timeout(250000)])
+        });
+        const r = await response.json();
+        if (state !== turnState) return;
+        if (r.error?.code === 'ACCOUNT_CHANGED') {
+          changeIdentity(null);
+          await window.ShiguangAccountUI?.init();
+          return;
+        }
+        if(typeof r.ok!=='boolean')throw Error(r.error?.message||'导购服务暂时不可用，请稍后重试。');
         if(!state.messages.length)state.title=text.slice(0,70);
         state.messages.push({role:'user',text},{role:'assistant',result:r});state.preferences=r.preferences||r.memory?.preferences||state.preferences;persist();
       }
-    } catch(e){state.error=e.message||'连接中断，请稍后重试。';state.draft=text;}finally{state.busy=false;render();scroll();document.getElementById('message')?.focus();}
+    } catch(e) {
+      if (embedded || state === turnState) { state.error=e.message||'连接中断，请稍后重试。';state.draft=text; }
+    } finally {
+      if (embedded || state === turnState) {
+        activeRequest = undefined;
+        state.busy=false;render();scroll();document.getElementById('message')?.focus();
+      }
+    }
   }
   function adopt(payload) {
     if(!payload)return;
@@ -206,7 +237,10 @@
     if(!port)return Promise.reject(Error('尚未连接 Dingdang。'));
     const requestId=uid();return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{pending.delete(requestId);state.pending=true;reject(Error('等待宿主回复超时，请恢复核对后继续。'));},350000);pending.set(requestId,{resolve,reject,timer});port.postMessage(packet(type,{requestId,...extra}));});
   }
-  window.ShiguangAccountUI?.init();
+  if (!embedded && window.ShiguangAccountUI) {
+    window.ShiguangAccountUI.onIdentity = changeIdentity;
+    window.ShiguangAccountUI.init();
+  }
   if(embedded){
     const hostOrigin=document.querySelector('meta[name="dingdang-host-origin"]')?.content;
     window.addEventListener('message', event=>{

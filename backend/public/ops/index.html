@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>拾光运营后台</title>
+  <link rel="stylesheet" href="/ops/styles.css">
+  <script src="/ops/app.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div><strong>拾光</strong><h1>运营后台</h1></div>
+    <a href="/desktop/">返回购物工作区</a>
+  </header>
+  <main>
+    <p id="notice" role="status" aria-live="polite">正在验证运营权限…</p>
+    <div id="workspace" hidden>
+      <section aria-labelledby="users-title">
+        <h2 id="users-title">用户管理</h2>
+        <form id="user-search">
+          <label for="q">用户名、昵称或用户 ID</label>
+          <div class="form-row"><input id="q" name="q" maxlength="80" type="search"><button>查用户</button></div>
+        </form>
+        <div id="users" class="table-region"></div>
+      </section>
+      <section aria-labelledby="issues-title">
+        <h2 id="issues-title">推荐问题</h2>
+        <form id="issue-search">
+          <label for="run-id">运行编号</label>
+          <div class="form-row"><input id="run-id" name="id" maxlength="80" type="search" spellcheck="false"><button>查运行</button></div>
+        </form>
+        <div id="issues" class="table-region"></div>
+      </section>
+      <section aria-labelledby="audit-title">
+        <div class="section-head"><h2 id="audit-title">操作审计</h2><button type="button" id="refresh-audit" class="secondary">刷新</button></div>
+        <div id="audit" class="table-region"></div>
+      </section>
+    </div>
+    <dialog id="confirm-action">
+      <form id="action-form">
+        <h2 id="action-title"></h2>
+        <p id="action-description"></p>
+        <label for="reason">操作原因</label>
+        <textarea id="reason" name="reason" maxlength="200" required rows="3"></textarea>
+        <p id="action-error" role="alert"></p>
+        <div class="form-row"><button type="button" id="cancel-action" class="secondary">取消</button><button id="submit-action">确认操作</button></div>
+      </form>
+    </dialog>
+  </main>
+</body>
+</html>
