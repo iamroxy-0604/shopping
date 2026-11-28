@@ -58,6 +58,25 @@ function interleave(groups) {
   return result;
 }
 
+const sourceCodes = new Set([
+  'SIGNATURE_ERROR', 'PERMISSION_ERROR', 'CONFIG_ERROR', 'RATE_LIMITED', 'TIMEOUT',
+  'NETWORK_ERROR', 'UPSTREAM_ERROR', 'UPSTREAM_HTTP_ERROR', 'SOURCE_UNAVAILABLE'
+]);
+
+export function normalizeSourceFailures(value) {
+  if (!Array.isArray(value)) return [];
+  const failures = [];
+  for (const row of value.slice(0, 4)) {
+    if (!row || !['taobao', 'yuemai'].includes(row.source) || !sourceCodes.has(row.code) ||
+      failures.some(failure => failure.source === row.source)) continue;
+    const failure = { source: row.source, code: row.code };
+    if (typeof row.upstreamCode === 'string' && /^[0-9]{1,6}$/.test(row.upstreamCode))
+      failure.upstreamCode = row.upstreamCode;
+    failures.push(failure);
+  }
+  return failures;
+}
+
 export async function searchProductSource({
   query,
   filters = {},

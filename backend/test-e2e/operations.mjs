@@ -23,7 +23,12 @@ const fixture = http.createServer(async (req, res) => {
   const { message } = JSON.parse(body);
   if (message === '等待切换的请求') { seeDelayed(); await delayedResponse; }
   const result = message === '模拟推荐生成失败'
-    ? { ok:false, type:'error', error:{code:'NARRATIVE_UNAVAILABLE',message:'稍后重试'}, diagnosticCode:'NARRATIVE_INVALID_OUTPUT', items:[] }
+    ? {
+      ok:false, type:'error', error:{code:'NARRATIVE_UNAVAILABLE',message:'稍后重试'},
+      diagnosticCode:'NARRATIVE_TLS_ERROR', items:[],
+      candidateItems:[{id:'p1',title:'可核对的淘宝候选',price:89,source:'taobao'}],
+      sourceFailures:[{source:'yuemai',code:'SIGNATURE_ERROR',upstreamCode:'401',message:'不应公开的上游原文'}]
+    }
     : { ok:true, type:'results', message:'找到候选', items:[{id:message,title:message + ' 商品',price:89}] };
   res.writeHead(200, { 'content-type':'application/json' });
   res.end(JSON.stringify(result));
@@ -156,6 +161,8 @@ try {
   await page.getByRole('button', {name:'取消收藏 A 专属台灯 商品'}).waitFor();
   assert.equal(await page.getByText('B 专属耳机 商品', {exact:true}).count(), 0);
   await send(page, '模拟推荐生成失败');
+  await page.getByRole('heading', {name:'可核对的淘宝候选'}).waitFor();
+  await page.getByRole('button', {name:'重试生成推荐'}).waitFor();
   const ref = page.getByText(/^运行编号 /);
   await ref.waitFor();
   const runId = (await ref.textContent()).trim().split(' ').at(-1);
@@ -170,11 +177,13 @@ try {
   await admin.goto(base + '/ops/');
   await admin.getByLabel('运行编号').fill(runId);
   await admin.getByRole('button', {name:'查运行'}).click();
-  await admin.locator('#issues').getByText('NARRATIVE_INVALID_OUTPUT').waitFor();
+  await admin.locator('#issues').getByText('NARRATIVE_TLS_ERROR').waitFor();
   const issue = await (await request('/api/ops/issues?id=' + runId, {cookie:operator.cookie})).json();
   assert.equal(issue.items[0].userId, alice.user.id);
   assert.equal(issue.items[0].stage, 'reply');
-  assert.equal(issue.items[0].reason, 'NARRATIVE_INVALID_OUTPUT');
+  assert.equal(issue.items[0].reason, 'NARRATIVE_TLS_ERROR');
+  assert.deepEqual(issue.items[0].sourceFailures, [{source:'yuemai',code:'SIGNATURE_ERROR',upstreamCode:'401'}]);
+  await admin.locator('#issues').getByText('悦买 · 签名校验失败（上游 401）').waitFor();
   assert.ok(!JSON.stringify(issue).includes('模拟推荐生成失败'));
 
   await admin.getByLabel('用户名、昵称或用户 ID').fill('alice_fixture');
@@ -200,7 +209,8 @@ try {
   assert.ok(audit.items.slice(0,3).every(row => row.actorId === operator.user.id && row.targetId === alice.user.id));
   assert.ok(audit.items[2].affectedSessions >= 2);
   const persistedIssue = await (await request('/api/ops/issues?id=' + runId, {cookie:operator.cookie})).json();
-  assert.equal(persistedIssue.items[0].reason, 'NARRATIVE_INVALID_OUTPUT');
+  assert.equal(persistedIssue.items[0].reason, 'NARRATIVE_TLS_ERROR');
+  assert.deepEqual(persistedIssue.items[0].sourceFailures, issue.items[0].sourceFailures);
   setOperator('revoke');
   assert.equal((await request('/api/ops/audit', {cookie:operator.cookie})).status, 401);
   assert.equal((await request('/api/ops/audit', {cookie:(await session('ops_fixture')).cookie})).status, 403);

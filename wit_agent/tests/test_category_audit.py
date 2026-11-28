@@ -228,9 +228,12 @@ def test_shopping_agent_retries_and_audits_taobao_and_yuemai(tmp_path):
 
 def test_taobao_failure_can_fall_back_to_audited_yuemai(tmp_path):
     async def scenario():
+        calls = []
+
         async def search(_query, filters):
+            calls.append(filters.get("_source"))
             if filters.get("_source") == "taobao":
-                raise OSError("taobao offline")
+                return {"ok": False, "error": {"code": "SIGNATURE_ERROR", "upstreamCode": "25"}}
             return {"ok": True, "source": "yuemai", "items": [
                 {"id": "yuemai:lamp", "title": "阅读桌面台灯", "source": "yuemai"},
             ]}
@@ -244,5 +247,8 @@ def test_taobao_failure_can_fall_back_to_audited_yuemai(tmp_path):
         assert result["ok"]
         assert [item["id"] for item in result["items"]] == ["yuemai:lamp"]
         assert result["items"][0]["categoryAudit"]["primaryCategory"] == "台灯"
+        assert result["diagnosticCode"] == "PRODUCT_SOURCE_DEGRADED"
+        assert result["sourceFailures"] == [{"source": "taobao", "code": "SIGNATURE_ERROR", "upstreamCode": "25"}]
+        assert calls == ["taobao", "yuemai"]
 
     run(scenario())

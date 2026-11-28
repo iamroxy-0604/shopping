@@ -10,7 +10,7 @@ from wit.models import MODEL, BaseModelComponent, ModelEvent, ModelResult
 import wit_agent.agent as agent_module
 from wit_agent.agent import (ShoppingAgent, default_questionnaire, normalize_product,
                              product_source_name)
-from wit_agent.llm import NarrativeGenerationError, recommendation_plan
+from wit_agent.llm import NarrativeGenerationError, model_request_failure, recommendation_plan
 from wit_agent.tests.narrative_stub import EvidenceNarrator
 from wit_agent.policy import extract_updates
 
@@ -388,16 +388,27 @@ def test_new_session_and_explicit_category_switch_reset_shopping_task(tmp_path):
     run(scenario())
 
 
+def test_model_gateway_tls_error_survives_wrapper_chain():
+    import ssl
+
+    wrapper = RuntimeError("model request failed")
+    transport_error = RuntimeError("transport closed")
+    wrapper.__cause__ = transport_error
+    transport_error.__context__ = ssl.SSLEOFError(8, "connection terminated")
+    assert model_request_failure(wrapper) == "TLS_ERROR"
+
+
 def test_search_failure_keeps_safe_source_diagnostic(tmp_path, monkeypatch):
     import httpx
 
     client = httpx.AsyncClient
 
     def respond(request):
+        source = json.loads(request.content)["source"]
         return httpx.Response(502, json={
             "ok": False, "items": [],
             "error": {"code": "ALL_SOURCES_FAILED", "message": "upstream detail"},
-            "sources": [{"source": "taobao", "error": {"code": "TIMEOUT"}}],
+            "sources": [{"source": source, "error": {"code": "TIMEOUT", "message": "upstream detail"}}],
         })
 
     def local_client(**kwargs):
@@ -410,6 +421,10 @@ def test_search_failure_keeps_safe_source_diagnostic(tmp_path, monkeypatch):
             failed = await agent.chat("s", "我想买一条日系裤子，预算300元以内")
             assert failed["error"]["code"] == "SEARCH_ERROR"
             assert failed["diagnosticCode"] == "PRODUCT_SOURCE_TIMEOUT"
+            assert failed["sourceFailures"] == [
+                {"source": "taobao", "code": "TIMEOUT"},
+                {"source": "yuemai", "code": "TIMEOUT"},
+            ]
             assert "upstream detail" not in failed["message"]
 
     run(scenario())

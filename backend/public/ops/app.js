@@ -18,6 +18,11 @@
     QUESTIONNAIRE_TIMEOUT:'问卷生成超时',
     QUESTIONNAIRE_INVALID_OUTPUT:'问卷模型返回无法解析',
     QUESTIONNAIRE_REQUEST_FAILED:'问卷模型请求失败',
+    QUESTIONNAIRE_DNS_ERROR:'问卷模型网关域名解析失败',
+    QUESTIONNAIRE_TLS_ERROR:'问卷模型网关 TLS 连接异常',
+    QUESTIONNAIRE_NETWORK_ERROR:'无法连接问卷模型网关',
+    QUESTIONNAIRE_AUTH_ERROR:'问卷模型网关拒绝授权',
+    QUESTIONNAIRE_RATE_LIMITED:'问卷模型网关限流',
     NO_MATCHES:'条件筛选后未找到候选',
     SEARCH_ERROR:'商品检索失败',
     ALL_SOURCES_FAILED:'所有商品来源不可用',
@@ -30,16 +35,29 @@
     PRODUCT_SOURCE_TIMEOUT:'商品来源响应超时',
     PRODUCT_SOURCE_RATE_LIMITED:'商品来源限流',
     PRODUCT_SOURCE_CONFIG_ERROR:'商品来源配置异常',
+    PRODUCT_SOURCE_SIGNATURE_ERROR:'商品平台拒绝请求签名',
+    PRODUCT_SOURCE_PERMISSION_ERROR:'商品平台拒绝接口权限',
+    PRODUCT_SOURCE_DEGRADED:'部分商品来源异常',
     NARRATIVE_UNAVAILABLE:'未生成完整导购分析',
     NARRATIVE_MODEL_UNAVAILABLE:'推荐模型未配置',
     NARRATIVE_TIMEOUT:'推荐生成超时',
     NARRATIVE_INVALID_OUTPUT:'推荐输出未通过校验',
     NARRATIVE_REQUEST_FAILED:'推荐模型请求失败',
+    NARRATIVE_DNS_ERROR:'推荐模型网关域名解析失败',
+    NARRATIVE_TLS_ERROR:'推荐模型网关 TLS 连接异常',
+    NARRATIVE_NETWORK_ERROR:'无法连接推荐模型网关',
+    NARRATIVE_AUTH_ERROR:'推荐模型网关拒绝授权',
+    NARRATIVE_RATE_LIMITED:'推荐模型网关限流',
     WIT_TIMEOUT:'Wit 响应超时',
     WIT_UNAVAILABLE:'无法连接 Wit',
     WIT_BAD_RESPONSE:'Wit 返回异常',
     WIT_CONFIG_ERROR:'Wit 地址配置异常',
     INTERNAL_ERROR:'服务端处理异常'
+  };
+  const sourceNames = { taobao:'淘宝', yuemai:'悦买' };
+  const sourceReasons = {
+    SIGNATURE_ERROR:'签名校验失败', PERMISSION_ERROR:'接口权限不足',
+    UPSTREAM_ERROR:'平台业务错误', SOURCE_UNAVAILABLE:'商品来源不可用'
   };
   const time = value => new Date(value).toLocaleString('zh-CN');
   let selectedAction;
@@ -131,6 +149,12 @@
       ref.append(element('strong', item.id), element('br'), element('small', time(item.createdAt)));
       const reason = element('div');
       reason.append(element('span', reasonNames[item.reason] || item.reason), element('br'), element('small', item.reason));
+      for (const failure of item.sourceFailures || []) {
+        const detail = sourceNames[failure.source] + ' · ' +
+          (sourceReasons[failure.code] || reasonNames[failure.code] || failure.code) +
+          (failure.upstreamCode ? '（上游 ' + failure.upstreamCode + '）' : '');
+        reason.append(element('br'), element('small', detail));
+      }
       return [ref, outcomes[item.outcome], stages[item.stage], reason, item.durationMs + ' ms'];
     }));
   }

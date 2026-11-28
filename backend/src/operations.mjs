@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { normalizeSourceFailures } from './product-source.mjs';
 
 const userFields = `a.id, a.login_name AS loginName, a.nickname, a.created_at AS createdAt,
   c.disabled_at AS disabledAt, COALESCE(c.operator,0) AS operator,
@@ -10,6 +11,11 @@ const stages = new Map([
   ['QUESTIONNAIRE_TIMEOUT', 'questionnaire'],
   ['QUESTIONNAIRE_INVALID_OUTPUT', 'questionnaire'],
   ['QUESTIONNAIRE_REQUEST_FAILED', 'questionnaire'],
+  ['QUESTIONNAIRE_DNS_ERROR', 'questionnaire'],
+  ['QUESTIONNAIRE_TLS_ERROR', 'questionnaire'],
+  ['QUESTIONNAIRE_NETWORK_ERROR', 'questionnaire'],
+  ['QUESTIONNAIRE_AUTH_ERROR', 'questionnaire'],
+  ['QUESTIONNAIRE_RATE_LIMITED', 'questionnaire'],
   ['NO_MATCHES', 'retrieval'],
   ['SEARCH_ERROR', 'retrieval'],
   ['ALL_SOURCES_FAILED', 'retrieval'],
@@ -22,11 +28,19 @@ const stages = new Map([
   ['PRODUCT_SOURCE_TIMEOUT', 'retrieval'],
   ['PRODUCT_SOURCE_RATE_LIMITED', 'retrieval'],
   ['PRODUCT_SOURCE_CONFIG_ERROR', 'retrieval'],
+  ['PRODUCT_SOURCE_SIGNATURE_ERROR', 'retrieval'],
+  ['PRODUCT_SOURCE_PERMISSION_ERROR', 'retrieval'],
+  ['PRODUCT_SOURCE_DEGRADED', 'retrieval'],
   ['NARRATIVE_UNAVAILABLE', 'reply'],
   ['NARRATIVE_MODEL_UNAVAILABLE', 'reply'],
   ['NARRATIVE_TIMEOUT', 'reply'],
   ['NARRATIVE_INVALID_OUTPUT', 'reply'],
   ['NARRATIVE_REQUEST_FAILED', 'reply'],
+  ['NARRATIVE_DNS_ERROR', 'reply'],
+  ['NARRATIVE_TLS_ERROR', 'reply'],
+  ['NARRATIVE_NETWORK_ERROR', 'reply'],
+  ['NARRATIVE_AUTH_ERROR', 'reply'],
+  ['NARRATIVE_RATE_LIMITED', 'reply'],
   ['WIT_TIMEOUT', 'bridge'],
   ['WIT_BAD_RESPONSE', 'bridge'],
   ['WIT_UNAVAILABLE', 'bridge'],
@@ -49,6 +63,15 @@ export class Operations {
         created_at TEXT NOT NULL
       );
     `);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (!db.prepare('PRAGMA table_info(recommendation_issues)').all().some(column => column.name === 'source_failures_json'))
+        db.exec("ALTER TABLE recommendation_issues ADD COLUMN source_failures_json TEXT NOT NULL DEFAULT '[]'");
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   users(query) {
@@ -123,17 +146,19 @@ export class Operations {
     }
     if (!reason) return null;
     const id = randomUUID();
-    this.db.prepare(`INSERT INTO recommendation_issues(id,user_id,stage,reason,outcome,duration_ms,created_at)
-      VALUES(?,?,?,?,?,?,?)`).run(id, userId ?? null, stages.get(reason), reason, outcome,
-      Math.max(0, Date.now() - started), new Date().toISOString());
+    this.db.prepare(`INSERT INTO recommendation_issues(id,user_id,stage,reason,outcome,duration_ms,created_at,source_failures_json)
+      VALUES(?,?,?,?,?,?,?,?)`).run(id, userId ?? null, stages.get(reason), reason, outcome,
+      Math.max(0, Date.now() - started), new Date().toISOString(),
+      JSON.stringify(normalizeSourceFailures(result.sourceFailures)));
     return id;
   }
 
   issues(runId) {
-    const fields = 'id, user_id AS userId, stage, reason, outcome, duration_ms AS durationMs, created_at AS createdAt';
-    return runId
+    const fields = 'id, user_id AS userId, stage, reason, outcome, duration_ms AS durationMs, created_at AS createdAt, source_failures_json AS sourceFailures';
+    const rows = runId
       ? this.db.prepare(`SELECT ${fields} FROM recommendation_issues WHERE id=?`).all(runId)
       : this.db.prepare(`SELECT ${fields} FROM recommendation_issues ORDER BY created_at DESC LIMIT 50`).all();
+    return rows.map(row => ({ ...row, sourceFailures: JSON.parse(row.sourceFailures) }));
   }
 
   auditTrail() {

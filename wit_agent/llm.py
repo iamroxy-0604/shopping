@@ -4,6 +4,10 @@ import asyncio
 import json
 import math
 import re
+import socket
+import ssl
+
+from openai import APITimeoutError, APIConnectionError, APIStatusError
 
 from wit.messages import SystemMessage, UserMessage
 from wit.models import ModelRequest
@@ -21,6 +25,26 @@ ALLOWED_LEADS = {"direct", "gentle", "budget", "acknowledge"}
 
 class NarrativeGenerationError(Exception):
     """The model did not produce a complete, source-grounded shopping narrative."""
+
+
+def model_request_failure(error: BaseException | None) -> str:
+    fallback = "REQUEST_FAILED"
+    seen = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        if isinstance(error, socket.gaierror):
+            return "DNS_ERROR"
+        if isinstance(error, ssl.SSLError):
+            return "TLS_ERROR"
+        if isinstance(error, (TimeoutError, APITimeoutError)):
+            return "TIMEOUT"
+        if isinstance(error, APIStatusError):
+            return {401: "AUTH_ERROR", 403: "AUTH_ERROR", 429: "RATE_LIMITED"}.get(
+                error.status_code, "REQUEST_FAILED")
+        if isinstance(error, APIConnectionError):
+            fallback = "NETWORK_ERROR"
+        error = error.__cause__ or error.__context__
+    return fallback
 
 
 async def _ask_json(model, invocation, instruction: str, payload: dict, *, timeout: float = 32) -> dict:
@@ -211,10 +235,8 @@ async def questionnaire_plan(model, invocation, text: str, category: str, known:
         })
     except Exception as exc:
         if on_failure:
-            reason = ("QUESTIONNAIRE_TIMEOUT" if isinstance(exc, TimeoutError)
-                      else "QUESTIONNAIRE_INVALID_OUTPUT" if isinstance(exc, json.JSONDecodeError)
-                      else "QUESTIONNAIRE_REQUEST_FAILED")
-            on_failure(reason)
+            reason = "INVALID_OUTPUT" if isinstance(exc, json.JSONDecodeError) else model_request_failure(exc)
+            on_failure("QUESTIONNAIRE_" + reason)
         return []
     rows = raw.get("questions")
     if not isinstance(rows, list):
@@ -591,7 +613,7 @@ async def recommendation_plan(model, invocation, goal: str, preferences: dict,
                 last_failure = "invalid_output"
             continue
         except Exception as exc:
-            last_failure = "model_timeout" if isinstance(exc, asyncio.TimeoutError) else "model_request_failed"
+            last_failure = "model_" + model_request_failure(exc).lower()
             last_exception = exc
             break
         intro = _safe_copy(raw.get("intro"), context, maximum=180, item_count=len(items))

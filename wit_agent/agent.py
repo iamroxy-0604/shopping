@@ -50,6 +50,36 @@ async def product_api_search(query: str, filters: dict) -> dict:
         return payload
 
 
+SOURCE_FAILURE_CODES = {
+    "SIGNATURE_ERROR", "PERMISSION_ERROR", "CONFIG_ERROR", "RATE_LIMITED", "TIMEOUT",
+    "NETWORK_ERROR", "UPSTREAM_ERROR", "UPSTREAM_HTTP_ERROR", "SOURCE_UNAVAILABLE",
+}
+STOP_SOURCE_RETRIES = {"SIGNATURE_ERROR", "PERMISSION_ERROR", "CONFIG_ERROR", "RATE_LIMITED"}
+
+
+def record_source_failure(state: dict, source: str, error: dict | None = None) -> str:
+    error = error if isinstance(error, dict) else {}
+    code = error.get("code")
+    if not isinstance(code, str) or code not in SOURCE_FAILURE_CODES:
+        code = "SOURCE_UNAVAILABLE"
+    failure = {"source": source, "code": code}
+    upstream = str(error.get("upstreamCode", ""))
+    if re.fullmatch(r"[0-9]{1,6}", upstream):
+        failure["upstreamCode"] = upstream
+    failures = state.setdefault("source_failures", {})
+    if source not in failures or code in STOP_SOURCE_RETRIES:
+        failures[source] = failure
+    return code
+
+
+def source_error(payload: dict, source: str) -> dict | None:
+    sources = payload.get("sources")
+    for row in sources if isinstance(sources, list) else []:
+        if isinstance(row, dict) and row.get("source") == source and row.get("error"):
+            return row["error"]
+    return payload.get("error") if payload.get("ok") is False else None
+
+
 def normalize_product(raw: dict) -> dict | None:
     """Retain source facts while providing the flat fields expected by the UI."""
     if not isinstance(raw, dict):
@@ -841,28 +871,16 @@ class ShoppingAgent:
                     payload = await self.search(
                         candidate_query, self._source_filters(filters, "taobao")
                     )
-                except (httpx.HTTPError, OSError, TimeoutError, ValueError):
-                    if attempt == 0:
-                        state["search_error"] = "商品搜索暂时不可用，请稍后重试"
-                        state["diagnostic_code"] = "PRODUCT_SOURCE_EXCEPTION"
+                except (httpx.HTTPError, OSError, TimeoutError, ValueError) as exc:
+                    code = "TIMEOUT" if isinstance(exc, (TimeoutError, httpx.TimeoutException)) else "NETWORK_ERROR"
+                    record_source_failure(state, "taobao", {"code": code})
+                    state["search_error"] = "商品搜索暂时不可用，请稍后重试"
                     continue
                 if isinstance(payload, dict) and not payload.get("ok", True):
-                    if attempt == 0:
-                        error = payload.get("error")
-                        code = error.get("code") if isinstance(error, dict) else None
-                        source_results = payload.get("sources")
-                        if code == "ALL_SOURCES_FAILED" and isinstance(source_results, list) and len(source_results) == 1:
-                            source_error = source_results[0].get("error") if isinstance(source_results[0], dict) else None
-                            if isinstance(source_error, dict):
-                                code = source_error.get("code") or code
-                        state["diagnostic_code"] = {
-                            "TIMEOUT": "PRODUCT_SOURCE_TIMEOUT",
-                            "RATE_LIMITED": "PRODUCT_SOURCE_RATE_LIMITED",
-                            "CONFIG_ERROR": "PRODUCT_SOURCE_CONFIG_ERROR",
-                            "NETWORK_ERROR": "PRODUCT_SOURCE_EXCEPTION",
-                            "ALL_SOURCES_FAILED": "ALL_SOURCES_FAILED",
-                        }.get(code, "SEARCH_ERROR") if isinstance(code, str) else "SEARCH_ERROR"
-                        state["search_error"] = "商品搜索暂时不可用，请稍后重试"
+                    code = record_source_failure(state, "taobao", source_error(payload, "taobao"))
+                    state["search_error"] = "商品搜索暂时不可用，请稍后重试"
+                    if code in STOP_SOURCE_RETRIES:
+                        break
                     continue
                 raw = payload.get("items", []) if isinstance(payload, dict) else payload
                 if not isinstance(raw, list):
@@ -952,6 +970,8 @@ class ShoppingAgent:
                             str(initial_prefs["category"]),
                             self._source_filters(initial_filters, "yuemai"),
                         )
+                        if isinstance(yuemai_payload, dict) and not yuemai_payload.get("ok", True):
+                            record_source_failure(state, "yuemai", source_error(yuemai_payload, "yuemai"))
                         yuemai_raw = (yuemai_payload.get("items", [])
                                       if isinstance(yuemai_payload, dict) else yuemai_payload)
                         yuemai_matches = select_products(
@@ -976,7 +996,9 @@ class ShoppingAgent:
                             rejectedCount=len(yuemai_audit["rejected"]),
                             uncertainCount=len(yuemai_audit["uncertain"]),
                         )
-                    except (httpx.HTTPError, OSError, TimeoutError, ValueError):
+                    except (httpx.HTTPError, OSError, TimeoutError, ValueError) as exc:
+                        code = "TIMEOUT" if isinstance(exc, (TimeoutError, httpx.TimeoutException)) else "NETWORK_ERROR"
+                        record_source_failure(state, "yuemai", {"code": code})
                         anchor = None
                 elif anchor:
                     cached_audit = await self.category_auditor.audit_products(
@@ -1000,7 +1022,6 @@ class ShoppingAgent:
                     state["items"] = taobao_items[:3]
             if state["items"]:
                 state.pop("search_error", None)
-                state.pop("diagnostic_code", None)
         except Exception as exc:
             self._log_category_event(
                 "retrieval_failed", sessionId=state["session_id"],
@@ -1114,16 +1135,37 @@ class ShoppingAgent:
             "emotion": copy.deepcopy(state["emotion"]), "policy": copy.deepcopy(state["policy"]),
             "requirementDebug": requirement_debug(state.get("requirement")),
         }
+        failures = list((state.get("source_failures") or {}).values())
+        if failures:
+            state["response"]["sourceFailures"] = copy.deepcopy(failures)
+            if kind == "error" and not state.get("narrative_error"):
+                codes = {failure["code"] for failure in failures}
+                reason = {
+                    "SIGNATURE_ERROR": "PRODUCT_SOURCE_SIGNATURE_ERROR",
+                    "PERMISSION_ERROR": "PRODUCT_SOURCE_PERMISSION_ERROR",
+                    "TIMEOUT": "PRODUCT_SOURCE_TIMEOUT",
+                    "RATE_LIMITED": "PRODUCT_SOURCE_RATE_LIMITED",
+                    "CONFIG_ERROR": "PRODUCT_SOURCE_CONFIG_ERROR",
+                    "NETWORK_ERROR": "PRODUCT_SOURCE_EXCEPTION",
+                }.get(next(iter(codes))) if len(codes) == 1 else None
+                state["diagnostic_code"] = reason or "SEARCH_ERROR"
+            else:
+                state["diagnostic_code"] = "PRODUCT_SOURCE_DEGRADED"
         if state.get("narrative_error"):
             state["diagnostic_code"] = {
                 "model_unavailable": "NARRATIVE_MODEL_UNAVAILABLE",
                 "model_timeout": "NARRATIVE_TIMEOUT",
                 "model_request_failed": "NARRATIVE_REQUEST_FAILED",
+                "model_dns_error": "NARRATIVE_DNS_ERROR",
+                "model_tls_error": "NARRATIVE_TLS_ERROR",
+                "model_network_error": "NARRATIVE_NETWORK_ERROR",
+                "model_auth_error": "NARRATIVE_AUTH_ERROR",
+                "model_rate_limited": "NARRATIVE_RATE_LIMITED",
                 "invalid_output": "NARRATIVE_INVALID_OUTPUT",
                 "missing_narrative_fields": "NARRATIVE_INVALID_OUTPUT",
                 "invalid_product_reasons": "NARRATIVE_INVALID_OUTPUT",
             }.get(state["narrative_error"], "NARRATIVE_UNAVAILABLE")
-        elif kind == "results" and not state["items"]:
+        elif kind == "results" and not state["items"] and not failures:
             state["diagnostic_code"] = "NO_MATCHES"
         if state.get("diagnostic_code"):
             state["response"]["diagnosticCode"] = state["diagnostic_code"]

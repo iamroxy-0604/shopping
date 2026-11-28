@@ -22,9 +22,10 @@ if (!fs.existsSync(path.join(frameworkPath, 'wit', '__init__.py')) || !fs.exists
   process.exit(1);
 }
 const witUrl = `http://127.0.0.1:${witPort}`;
+const productUrl = config.WIT_PRODUCT_URL || `http://127.0.0.1:${config.PORT || 3000}/api/products/search`;
 const wit = spawn(python, ['-m', 'wit_agent.server'], {
   cwd: projectRoot,
-  env: { ...config, PYTHONPATH: [frameworkPath, projectRoot, config.PYTHONPATH].filter(Boolean).join(path.delimiter), WIT_PORT: String(witPort) },
+  env: { ...config, PYTHONPATH: [frameworkPath, projectRoot, config.PYTHONPATH].filter(Boolean).join(path.delimiter), WIT_PORT: String(witPort), WIT_PRODUCT_URL: productUrl },
   stdio: 'inherit',
   windowsHide: true
 });

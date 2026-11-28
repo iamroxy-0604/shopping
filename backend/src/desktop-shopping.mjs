@@ -1,3 +1,4 @@
+import { normalizeSourceFailures } from './product-source.mjs';
 import { chatStructured } from './agent.mjs';
 import { chatViaWit, isWitEnabled } from './wit-bridge.mjs';
 import { createHash } from 'node:crypto';
@@ -38,6 +39,8 @@ export function shoppingResult(raw) {
   const prefs=raw.preferences || raw.memory?.preferences || {};
   result.preferences=Object.fromEntries(Object.entries(prefs).filter(([k,v])=>['category','style','maxPrice','material','color','scene','dislikes','memoryTags'].includes(k)&&(['string','number'].includes(typeof v)||Array.isArray(v))));
   if (typeof raw.diagnosticCode === 'string') result.diagnosticCode = raw.diagnosticCode.slice(0, 64);
+  const failures = normalizeSourceFailures(raw.sourceFailures);
+  if (failures.length) result.sourceFailures = failures;
   return result;
 }
 
